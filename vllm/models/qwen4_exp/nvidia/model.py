@@ -18,6 +18,7 @@ from vllm.config.compilation import DynamicShapesType
 from vllm.config.execution_policy import communication_policy, graph_policy
 from vllm.config.sm70_sparse import sparse_policy
 from vllm.distributed import get_pp_group, tensor_model_parallel_all_gather
+from vllm.config.lora import lora_may_target
 from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe import (
@@ -1082,7 +1083,17 @@ def _maybe_fuse_sm70_side_projections(model: nn.Module) -> None:
 
 
 def _maybe_enable_sm70_peer_paths(vllm_config: VllmConfig, model: nn.Module) -> None:
-    if vllm_config.kernel_config.sm70_fused_side_projections:
+    # The fused side projection replaces qkv_proj/in_proj_qkvz calls.
+    if vllm_config.kernel_config.sm70_fused_side_projections and not lora_may_target(
+        vllm_config.lora_config,
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "qkv_proj",
+        "in_proj_qkvz",
+        "in_proj_qkv",
+        "in_proj_z",
+    ):
         _maybe_fuse_sm70_side_projections(model)
     kernel_config = vllm_config.kernel_config
     if not kernel_config.sm70_hcx and kernel_config.hc_ll_shard:
@@ -1738,7 +1749,26 @@ class Qwen4ExpForCausalLM(
             and self.model_config.quantization
             in ("fp8", "gguf", "modelopt", "modelopt_fp4", "modelopt_mixed")
             and not self.vllm_config.kernel_config.sm70_hcx_diagnostics
-            and self.vllm_config.lora_config is None
+            and not lora_may_target(
+                self.vllm_config.lora_config,
+                "o_proj",
+                "out_proj",
+                "in_proj_qkvz",
+                "in_proj_qkv",
+                "in_proj_z",
+                "in_proj_ba",
+                "in_proj_b",
+                "in_proj_a",
+                "experts",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+                "gate_up_proj",
+                "input_mix_weight_down",
+                "block_inject_weight",
+                "input_mix_weight_up",
+                "lm_head",
+            )
             and self.vllm_config.compilation_config.dynamic_shapes_config.type
             == DynamicShapesType.BACKED
             and self.vllm_config.parallel_config.pipeline_parallel_size == 1
@@ -1927,6 +1957,10 @@ class Qwen4ExpForCausalLM(
             and not cublas_fp16_accumulation()
             and is_forward_context_available()
             and get_forward_context().cudagraph_runtime_mode == CUDAGraphMode.NONE
+            and (
+                self.vllm_config.lora_config is None
+                or get_forward_context().additional_kwargs.get("lora_base_only", False)
+            )
         )
 
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:

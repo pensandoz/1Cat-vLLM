@@ -41,7 +41,11 @@ from vllm.distributed.parallel_state import (
     graph_capture,
     prepare_communication_buffer_for_model,
 )
-from vllm.forward_context import BatchDescriptor, set_forward_context
+from vllm.forward_context import (
+    BatchDescriptor,
+    get_forward_context,
+    set_forward_context,
+)
 from vllm.logger import init_logger
 from vllm.lora.layers import LoRAMapping
 from vllm.model_executor.layers.mamba.ops.ssu_dispatch import (
@@ -3283,6 +3287,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 slot_mapping=slot_mappings_by_layer,
                 skip_compiled=skip_compiled,
             ):
+                if self.lora_config is not None:
+                    # Base-only batches may use paths that bypass LoRA wrappers.
+                    get_forward_context().additional_kwargs["lora_base_only"] = (
+                        dummy_run
+                        or not self.lora_state.lora_ids[
+                            input_batch.idx_mapping_np
+                        ].any()
+                    )
                 self.kv_connector.pre_forward(scheduler_output)
                 model_output = self.model(**model_inputs)
 
