@@ -65,11 +65,11 @@ def greedy_verify(
     return sampled, num_sampled
 
 
-def greedy_capability(device, has_lora: bool) -> bool:
+def greedy_capability(device, lora_lm_head: bool) -> bool:
     return bool(
         device.type == "cuda"
         and current_platform.is_device_capability(70)
-        and not has_lora
+        and not lora_lm_head
     )
 
 
