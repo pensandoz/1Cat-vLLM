@@ -22,6 +22,19 @@ else:
 
 logger = init_logger(__name__)
 
+
+def lora_may_target(lora_config: "LoRAConfig | None", *modules: str) -> bool:
+    """Whether LoRA may wrap any module whose name ends with one of ``modules``.
+
+    Kernels that fuse or bypass a projection must stay off when it may carry
+    an adapter; deployments restricted by ``target_modules`` keep the rest.
+    """
+    if lora_config is None:
+        return False
+    targets = lora_config.target_modules
+    return not targets or any(t.rsplit(".", 1)[-1] in modules for t in targets)
+
+
 LoRADType = Literal["auto", "float16", "bfloat16"]
 MaxLoRARanks = Literal[1, 8, 16, 32, 64, 128, 256, 320, 512]
 LoRAExtraVocabSize = Literal[256, 512]

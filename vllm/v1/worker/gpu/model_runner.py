@@ -33,6 +33,7 @@ import torch.nn as nn
 from vllm.compilation.counter import compilation_counter
 from vllm.config import VllmConfig
 from vllm.config.compilation import CUDAGraphMode
+from vllm.config.lora import lora_may_target
 from vllm.distributed.parallel_state import (
     get_dcp_group,
     get_pp_group,
@@ -40,7 +41,11 @@ from vllm.distributed.parallel_state import (
     graph_capture,
     prepare_communication_buffer_for_model,
 )
-from vllm.forward_context import BatchDescriptor, set_forward_context
+from vllm.forward_context import (
+    BatchDescriptor,
+    get_forward_context,
+    set_forward_context,
+)
 from vllm.logger import init_logger
 from vllm.lora.layers import LoRAMapping
 from vllm.model_executor.layers.mamba.ops.ssu_dispatch import (
@@ -264,8 +269,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         set_default_max_concurrency(vllm_config.max_concurrent_batches)
 
         self.device = device
+        # Sampling fast paths project with the base lm_head.
+        self._lora_targets_lm_head = lora_may_target(self.lora_config, "lm_head")
         self._sm70_greedy_capability = greedy_capability(
-            device, self.lora_config is not None
+            device, self._lora_targets_lm_head
         )
         self._auxiliary_warmup_enabled = auxiliary_warmup_enabled(vllm_config)
         from vllm.v1.worker.mixed_prefill import MixedPrefillTimer
@@ -1269,7 +1276,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 capture_target_sampler = getattr(
                     self.speculator, "capture_target_sampler", None
                 )
-                if capture_target_sampler is not None and self.lora_config is None:
+                if (
+                    capture_target_sampler is not None
+                    and not self._lora_targets_lm_head
+                ):
                     capture_target_sampler(self.model, self.rejection_sampler)
         if self._ple_offload_connector is not None:
             self._ple_offload_connector.release_outputs()
@@ -2591,9 +2601,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         sampler_output = None
         cached_logits = None
         # The sparse target path projects with the base lm_head, so batches
-        # with an active LoRA request use dense LoRA-aware logits instead.
+        # with an active lm_head LoRA request use dense LoRA-aware logits.
         if input_batch.num_draft_tokens > 0 and not (
-            self.lora_config is not None
+            self._lora_targets_lm_head
             and self.lora_state.lora_ids[input_batch.idx_mapping_np].any()
         ):
             assert self.rejection_sampler is not None
@@ -2604,7 +2614,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 sample_hidden_states,
                 input_batch,
                 grammar_output,
-                allow_graph=self.lora_config is None,
+                allow_graph=not self._lora_targets_lm_head,
             )
             if isinstance(sparse_result, ComputedTargetLogits):
                 cached_logits = sparse_result
@@ -2613,7 +2623,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         elif (
             self.speculator is not None
             and getattr(self.speculator, "samples_plain_steps", False)
-            and self.lora_config is None
+            and not self._lora_targets_lm_head
             and self.rejection_sampler is not None
         ):
             # Inkling2 DSpark: steps without drafts (width 0) may take the
@@ -3287,6 +3297,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 slot_mapping=slot_mappings_by_layer,
                 skip_compiled=skip_compiled,
             ):
+                if self.lora_config is not None:
+                    # Base-only batches may use paths that bypass LoRA wrappers.
+                    get_forward_context().additional_kwargs["lora_base_only"] = (
+                        dummy_run
+                        or not self.lora_state.lora_ids[
+                            input_batch.idx_mapping_np
+                        ].any()
+                    )
                 self.kv_connector.pre_forward(scheduler_output)
                 model_output = self.model(**model_inputs)
 

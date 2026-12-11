@@ -9,6 +9,7 @@ from pydantic import Field, field_validator, model_validator
 
 from vllm.config.execution_policy import LayerExecutionPolicy
 from vllm.config.gdn import GdnConfig
+from vllm.config.lora import lora_may_target
 from vllm.config.legacy_inputs import LegacyInputs
 from vllm.config.sm70_moe import Sm70MoEConfig
 from vllm.config.sm70_native import Sm70NativeConfig
@@ -1251,7 +1252,20 @@ class KernelConfig:
                 )
                 in ((4, 2560, 320), (4, 2048, 256))
                 and not self.sm70_hcx_diagnostics
-                and getattr(cfg, "lora_config", None) is None
+                # HCX fuses HC mixing, attention output projections and MoE.
+                and not lora_may_target(
+                    getattr(cfg, "lora_config", None),
+                    "o_proj",
+                    "out_proj",
+                    "experts",
+                    "gate_proj",
+                    "up_proj",
+                    "down_proj",
+                    "gate_up_proj",
+                    "input_mix_weight_down",
+                    "block_inject_weight",
+                    "input_mix_weight_up",
+                )
             )
         if self.sm70_hcx_local_schedule is None:
             self.sm70_hcx_local_schedule = bool(self.sm70_hcx)

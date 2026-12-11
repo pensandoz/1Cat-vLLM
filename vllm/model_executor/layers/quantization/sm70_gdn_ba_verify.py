@@ -6,6 +6,7 @@ import torch
 
 from vllm import _sm70_ops as sm70_ops
 from vllm._sm70.policy import NativeBindings, call_native, register_policy_op
+from vllm.config.lora import lora_may_target
 from vllm.config.sm70_native import capture_linear_native_config
 from vllm.model_executor.layers.linear import LinearBase
 from vllm.platforms import current_platform
@@ -16,9 +17,17 @@ def bind_gdn_ba_verify_policy(vllm_config) -> NativeBindings | None:
 
     The QKVZ projection it replaces runs under the same "fp8" family policy.
     Called while the layer is built, so token execution reads no configuration.
-    LoRA changes the projections the fusion replaces, so it stays off then.
+    It stays off when LoRA may wrap the projections the fusion replaces.
     """
-    if vllm_config.lora_config is not None or not (
+    if lora_may_target(
+        vllm_config.lora_config,
+        "in_proj_qkvz",
+        "in_proj_qkv",
+        "in_proj_z",
+        "in_proj_ba",
+        "in_proj_b",
+        "in_proj_a",
+    ) or not (
         current_platform.is_device_capability(70)
         and hasattr(torch.ops._C, "fp8_qpn8_dispatch_ba_split_sm70_out")
     ):
